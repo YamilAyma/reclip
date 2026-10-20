@@ -8,3 +8,11 @@ assets/*.mov
 .env.local
 .env.production
 .env.development
+
+# Build and binary artifacts
+build/
+dist/
+*.spec
+*.exe
+*.lnk
+.antigravitycli/

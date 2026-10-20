@@ -2,6 +2,7 @@ import os
 import uuid
 import glob
 import json
+import re
 import subprocess
 import threading
 from flask import Flask, request, jsonify, send_file, render_template
@@ -15,9 +16,35 @@ jobs = {}
 
 def run_download(job_id, url, format_choice, format_id):
     job = jobs[job_id]
+    job["progress"] = {
+        "percent": 0,
+        "speed": "",
+        "eta": "",
+        "size": "",
+        "stage": "Starting...",
+        "retry_count": 0,
+        "last_retry_msg": "",
+        "logs": [],
+        "tech": {
+            "engine": "yt-dlp",
+            "concurrency": "4 fragment workers (-N 4)",
+            "max_retries": "10 attempts",
+            "format": "MP3 (Audio)" if format_choice == "audio" else (format_id or "Best MP4"),
+            "timeout": "2 hours limit",
+            "output_template": f"{job_id}.%(ext)s",
+        },
+    }
     out_template = os.path.join(DOWNLOAD_DIR, f"{job_id}.%(ext)s")
 
-    cmd = ["yt-dlp", "--no-playlist", "-o", out_template]
+    cmd = [
+        "yt-dlp",
+        "--no-playlist",
+        "--newline",
+        "-N", "4",
+        "--retries", "10",
+        "--fragment-retries", "10",
+        "-o", out_template,
+    ]
 
     if format_choice == "audio":
         cmd += ["-x", "--audio-format", "mp3"]
@@ -28,25 +55,96 @@ def run_download(job_id, url, format_choice, format_id):
 
     cmd.append(url)
 
+    proc = None
+    last_error_line = ""
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-        if result.returncode != 0:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+
+        prog_regex = re.compile(
+            r"\[download\]\s+([\d\.]+)%(?:\s+of\s+~?\s*([\d\.]+\w+))?(?:\s+at\s+([\d\.]+\w+/s))?(?:\s+ETA\s+([\d:]+))?"
+        )
+
+        for line in proc.stdout:
+            line_str = line.strip()
+            if not line_str:
+                continue
+
+            # Capture errors
+            if "ERROR:" in line_str or "error:" in line_str.lower():
+                last_error_line = line_str
+
+            # Capture retry events
+            if "retrying" in line_str.lower() or "retry" in line_str.lower():
+                job["progress"]["retry_count"] += 1
+                job["progress"]["last_retry_msg"] = line_str
+
+            # Record event log (keep last 8 logs)
+            if any(k in line_str for k in ["[download]", "[Merger]", "[ExtractAudio]", "[Fixup", "WARNING:", "ERROR:"]) or "retry" in line_str.lower():
+                # Clean up repeated verbose download lines in logs buffer
+                if not (job["progress"]["logs"] and "[download]" in line_str and "[download]" in job["progress"]["logs"][-1] and "%" in line_str and "%" in job["progress"]["logs"][-1]):
+                    job["progress"]["logs"].append(line_str)
+                    if len(job["progress"]["logs"]) > 8:
+                        job["progress"]["logs"].pop(0)
+
+            match = prog_regex.search(line_str)
+            if match:
+                percent_str, size_str, speed_str, eta_str = match.groups()
+                try:
+                    pct = float(percent_str)
+                except (ValueError, TypeError):
+                    pct = 0.0
+
+                job["progress"]["percent"] = pct
+                if size_str:
+                    job["progress"]["size"] = size_str
+                if speed_str:
+                    job["progress"]["speed"] = speed_str
+                if eta_str:
+                    job["progress"]["eta"] = eta_str
+
+                if pct >= 100:
+                    job["progress"]["stage"] = "Processing download..."
+                else:
+                    job["progress"]["stage"] = f"Downloading {pct:.1f}%"
+            elif "[Merger]" in line_str or "Merging formats" in line_str:
+                job["progress"]["stage"] = "Merging video & audio..."
+                job["progress"]["percent"] = 100
+            elif "[ExtractAudio]" in line_str or ("Destination:" in line_str and line_str.endswith(".mp3")):
+                job["progress"]["stage"] = "Converting audio to MP3..."
+                job["progress"]["percent"] = 100
+            elif "[Fixup" in line_str:
+                job["progress"]["stage"] = "Finalizing file..."
+
+        # Allow up to 2 hours (7200 seconds) for large video/movie downloads
+        proc.wait(timeout=7200)
+
+        if proc.returncode != 0:
             job["status"] = "error"
-            job["error"] = result.stderr.strip().split("\n")[-1]
+            job["error"] = last_error_line or "Download failed (yt-dlp returned error)"
             return
 
         files = glob.glob(os.path.join(DOWNLOAD_DIR, f"{job_id}.*"))
-        if not files:
+        # Exclude temporary download parts (.part, .ytdl)
+        valid_files = [f for f in files if not f.endswith((".part", ".ytdl", ".temp"))]
+        if not valid_files:
             job["status"] = "error"
             job["error"] = "Download completed but no file was found"
             return
 
         if format_choice == "audio":
-            target = [f for f in files if f.endswith(".mp3")]
-            chosen = target[0] if target else files[0]
+            target = [f for f in valid_files if f.endswith(".mp3")]
+            chosen = target[0] if target else valid_files[0]
         else:
-            target = [f for f in files if f.endswith(".mp4")]
-            chosen = target[0] if target else files[0]
+            target = [f for f in valid_files if f.endswith(".mp4")]
+            chosen = target[0] if target else valid_files[0]
 
         for f in files:
             if f != chosen:
@@ -55,19 +153,36 @@ def run_download(job_id, url, format_choice, format_id):
                 except OSError:
                     pass
 
-        job["status"] = "done"
-        job["file"] = chosen
         ext = os.path.splitext(chosen)[1]
         title = job.get("title", "").strip()
         # Sanitize title for filename
         if title:
-            safe_title = "".join(c for c in title if c not in r'\/:*?"<>|').strip()[:20].strip()
-            job["filename"] = f"{safe_title}{ext}" if safe_title else os.path.basename(chosen)
+            safe_title = "".join(c for c in title if c not in r'\/:*?"<>|').strip()[:150].strip()
+            final_filename = f"{safe_title}{ext}" if safe_title else os.path.basename(chosen)
         else:
-            job["filename"] = os.path.basename(chosen)
+            safe_title = ""
+            final_filename = os.path.basename(chosen)
+
+        # Rename file on disk so downloads/ directory contains the human-readable title
+        if safe_title:
+            final_path = os.path.join(DOWNLOAD_DIR, final_filename)
+            if os.path.exists(final_path) and os.path.abspath(final_path) != os.path.abspath(chosen):
+                final_filename = f"{safe_title}_{job_id[:4]}{ext}"
+                final_path = os.path.join(DOWNLOAD_DIR, final_filename)
+            try:
+                os.replace(chosen, final_path)
+                chosen = final_path
+            except OSError:
+                pass
+
+        job["status"] = "done"
+        job["file"] = chosen
+        job["filename"] = final_filename
     except subprocess.TimeoutExpired:
+        if proc:
+            proc.kill()
         job["status"] = "error"
-        job["error"] = "Download timed out (5 min limit)"
+        job["error"] = "Download timed out (2 hour limit exceeded)"
     except Exception as e:
         job["status"] = "error"
         job["error"] = str(e)
@@ -154,6 +269,7 @@ def check_status(job_id):
         "status": job["status"],
         "error": job.get("error"),
         "filename": job.get("filename"),
+        "progress": job.get("progress", {}),
     })
 
 

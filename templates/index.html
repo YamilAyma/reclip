@@ -270,6 +270,170 @@
     .card-status.done { color: var(--success); }
     .card-status.error { color: var(--error); }
 
+    /* Progress bar & metrics */
+    .progress-wrap {
+      width: 100%;
+      margin-top: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .progress-track {
+      width: 100%;
+      height: 6px;
+      background: #e6e2da;
+      border-radius: 999px;
+      overflow: hidden;
+      position: relative;
+    }
+    .progress-bar {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 999px;
+      transition: width 0.25s ease-out;
+    }
+    .progress-bar.indeterminate {
+      width: 35%;
+      position: absolute;
+      animation: indeterminateProgress 1.3s infinite ease-in-out;
+    }
+    @keyframes indeterminateProgress {
+      0% { left: -35%; }
+      100% { left: 100%; }
+    }
+    .progress-labels {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.68rem;
+      font-family: 'DM Mono', monospace;
+      line-height: 1.2;
+    }
+    .progress-stage {
+      color: var(--accent);
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .progress-metrics {
+      color: var(--muted);
+      font-size: 0.65rem;
+      white-space: nowrap;
+    }
+
+    /* Retry banner */
+    .retry-banner {
+      margin-top: 6px;
+      padding: 6px 10px;
+      background: rgba(232, 93, 42, 0.08);
+      border: 1px solid rgba(232, 93, 42, 0.3);
+      border-radius: 8px;
+      font-size: 0.65rem;
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      animation: pulseRetry 2s infinite ease-in-out;
+    }
+    @keyframes pulseRetry {
+      0%, 100% { opacity: 0.9; }
+      50% { opacity: 1; border-color: var(--accent); background: rgba(232, 93, 42, 0.14); }
+    }
+    .retry-banner svg { flex-shrink: 0; }
+
+    /* Observability & Tech Details Accordion */
+    .tech-accordion {
+      margin-top: 10px;
+      border: 1px dashed var(--card-border);
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.015);
+      font-size: 0.66rem;
+      overflow: hidden;
+      transition: all 0.2s ease;
+    }
+    .tech-accordion[open] {
+      background: rgba(0, 0, 0, 0.025);
+      border-style: solid;
+    }
+    .tech-summary {
+      padding: 6px 10px;
+      cursor: pointer;
+      user-select: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: var(--muted);
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      outline: none;
+      list-style: none;
+    }
+    .tech-summary::-webkit-details-marker { display: none; }
+    .tech-summary:hover { color: var(--fg); }
+    .tech-arrow {
+      display: inline-block;
+      transition: transform 0.2s ease;
+      font-size: 0.75rem;
+    }
+    .tech-accordion[open] .tech-arrow {
+      transform: rotate(90deg);
+    }
+    .tech-content {
+      padding: 8px 10px 10px;
+      border-top: 1px solid rgba(0, 0, 0, 0.05);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .tech-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 6px 10px;
+      font-size: 0.64rem;
+    }
+    .tech-item {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .tech-label {
+      color: var(--muted);
+      text-transform: uppercase;
+      font-size: 0.56rem;
+      letter-spacing: 0.04em;
+    }
+    .tech-val {
+      color: var(--fg);
+      font-weight: 500;
+      word-break: break-all;
+    }
+    .tech-val.warn {
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .tech-logs {
+      background: #1e1e1c;
+      color: #b0ada5;
+      padding: 6px 8px;
+      border-radius: 6px;
+      font-family: 'DM Mono', monospace;
+      font-size: 0.6rem;
+      max-height: 80px;
+      overflow-y: auto;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    .tech-log-line {
+      opacity: 0.85;
+    }
+    .tech-log-line:last-child {
+      opacity: 1;
+      color: #f4f1eb;
+      font-weight: 500;
+    }
+
     .q-chip {
       padding: 4px 10px;
       border: 1.5px solid var(--card-border);
@@ -568,7 +732,22 @@
       if (c.status === 'ready') {
         actionHtml = `<button class="card-dl-btn" onclick="dlCard(${idx})">Download</button>${qualityChips}`;
       } else if (c.status === 'downloading') {
-        actionHtml = `<span class="card-status downloading"><span class="spin"></span> Downloading...</span>`;
+        const prog = c.progress || {};
+        const pct = typeof prog.percent === 'number' && prog.percent > 0 ? prog.percent : null;
+        const stage = prog.stage || 'Downloading...';
+        const metrics = [prog.speed, prog.eta ? 'ETA ' + prog.eta : '', prog.size].filter(Boolean).join(' · ');
+
+        actionHtml = `
+          <div class="progress-wrap">
+            <div class="progress-labels">
+              <span class="progress-stage"><span class="spin"></span> ${esc(stage)}</span>
+              ${metrics ? `<span class="progress-metrics">${esc(metrics)}</span>` : ''}
+            </div>
+            <div class="progress-track">
+              <div class="progress-bar ${pct === null ? 'indeterminate' : ''}" style="width: ${pct ? Math.min(pct, 100) + '%' : '0%'}"></div>
+            </div>
+          </div>
+        `;
       } else if (c.status === 'done') {
         actionHtml = `<button class="card-dl-btn done" onclick="saveCard(${idx})">Save</button>
           <span class="card-status done">${esc(c.filename || '')}</span>`;
@@ -577,14 +756,68 @@
           <span class="card-status error">${esc(friendlyError(c.error || 'Download failed'))}</span>`;
       }
 
+      const existingDetails = el.querySelector('.tech-accordion');
+      const isTechOpen = existingDetails ? existingDetails.open : (c.techOpen || false);
+
+      let retryHtml = '';
+      let techHtml = '';
+
+      if (c.status === 'downloading' || c.status === 'done' || c.status === 'error') {
+        const prog = c.progress || {};
+
+        if (prog.retry_count > 0) {
+          const retryText = prog.last_retry_msg ? friendlyError(prog.last_retry_msg) : 'Reintentando fragmento...';
+          retryHtml = `
+            <div class="retry-banner">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.19"/></svg>
+              <span><strong>Reintento #${prog.retry_count}:</strong> ${esc(retryText)}</span>
+            </div>
+          `;
+        }
+
+        if (prog.tech) {
+          const tech = prog.tech;
+          const logsList = (prog.logs || []).map(l => `<div class="tech-log-line">${esc(l)}</div>`).join('');
+          const logsBlock = logsList ? `<div class="tech-logs">${logsList}</div>` : '';
+
+          techHtml = `
+            <details class="tech-accordion" ${isTechOpen ? 'open' : ''} ontoggle="saveTechToggle(${idx}, this)">
+              <summary class="tech-summary">
+                <span>Detalles técnicos &amp; Observabilidad</span>
+                <span class="tech-arrow">›</span>
+              </summary>
+              <div class="tech-content">
+                <div class="tech-grid">
+                  <div class="tech-item"><span class="tech-label">Motor</span><span class="tech-val">${esc(tech.engine || 'yt-dlp')}</span></div>
+                  <div class="tech-item"><span class="tech-label">Concurrencia</span><span class="tech-val">${esc(tech.concurrency || '-')}</span></div>
+                  <div class="tech-item"><span class="tech-label">Formato</span><span class="tech-val">${esc(tech.format || '-')}</span></div>
+                  <div class="tech-item"><span class="tech-label">Reintentos máx</span><span class="tech-val">${esc(tech.max_retries || '10')}</span></div>
+                  <div class="tech-item"><span class="tech-label">Reintentos activos</span><span class="tech-val ${prog.retry_count > 0 ? 'warn' : ''}">${prog.retry_count || 0}</span></div>
+                  <div class="tech-item"><span class="tech-label">Límite timeout</span><span class="tech-val">${esc(tech.timeout || '2h')}</span></div>
+                </div>
+                ${logsBlock}
+              </div>
+            </details>
+          `;
+        }
+      }
+
       el.innerHTML = `
         <div class="card-thumb">${thumbHtml}</div>
         <div class="card-body">
           <div class="card-title">${esc(c.title || 'Untitled')}</div>
           <div class="card-meta">${esc(c.uploader)}${c.duration ? ' · ' + fmtDur(c.duration) : ''}</div>
           <div class="card-actions">${actionHtml}</div>
+          ${retryHtml}
+          ${techHtml}
         </div>
       `;
+    }
+
+    function saveTechToggle(idx, detailsEl) {
+      if (cardData[idx]) {
+        cardData[idx].techOpen = detailsEl.open;
+      }
     }
 
     function renderDownloadAll() {
@@ -607,6 +840,7 @@
       const c = cardData[idx];
       c.status = 'downloading';
       c.error = null;
+      c.progress = { stage: 'Starting...' };
       renderCard(idx);
 
       try {
@@ -653,6 +887,9 @@
             c.status = 'error';
             c.error = data.error;
             renderCard(idx);
+          } else {
+            c.progress = data.progress || {};
+            renderCard(idx);
           }
         } catch {
           clearInterval(iv);
@@ -660,7 +897,7 @@
           c.error = 'Lost connection to server';
           renderCard(idx);
         }
-      }, 1000);
+      }, 500);
     }
 
     function saveCard(idx) {
