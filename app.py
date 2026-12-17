@@ -7,6 +7,8 @@ import subprocess
 import threading
 from flask import Flask, request, jsonify, send_file, render_template
 
+YTDLP_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
 app = Flask(__name__)
 DOWNLOAD_DIR = os.path.join(os.path.dirname(__file__), "downloads")
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
@@ -60,6 +62,7 @@ def run_download(job_id, url, format_choice, format_id):
     try:
         proc = subprocess.Popen(
             cmd,
+            creationflags=YTDLP_FLAGS,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -202,7 +205,9 @@ def get_info():
 
     cmd = ["yt-dlp", "--no-playlist", "-j", url]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=60, creationflags=YTDLP_FLAGS
+        )
         if result.returncode != 0:
             return jsonify({"error": result.stderr.strip().split("\n")[-1]}), 400
 
