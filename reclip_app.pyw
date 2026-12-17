@@ -18,16 +18,13 @@ try:
 except Exception:
     pass
 
-if getattr(sys, "frozen", False):
-    BASE_DIR = os.path.dirname(sys.executable)
-    venv_py = os.path.join(BASE_DIR, "venv", "Scripts", "python.exe")
-    PYTHON_EXE = venv_py if os.path.exists(venv_py) else sys.executable
-else:
-    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-    PYTHON_EXE = sys.executable
+from werkzeug.serving import make_server
+import app as backend
 
-APP_PY = os.path.join(BASE_DIR, "app.py")
-DOWNLOADS_DIR = os.path.join(BASE_DIR, "downloads")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DOWNLOADS_DIR = backend.DOWNLOAD_DIR
+scripts = os.path.join(os.path.dirname(sys.executable), "venv", "Scripts") if getattr(sys, "frozen", False) else os.path.dirname(sys.executable)
+os.environ["PATH"] = scripts + os.pathsep + os.environ.get("PATH", "")
 ICON_ICO = os.path.join(BASE_DIR, "static", "icon.ico")
 ICON_PNG = os.path.join(BASE_DIR, "static", "icon.png")
 
@@ -36,7 +33,7 @@ os.makedirs(DOWNLOADS_DIR, exist_ok=True)
 
 class ReClipApp:
     def __init__(self):
-        self.server_process = None
+        self.server = None
         self.tray_icon = None
         self.is_running = False
 
@@ -243,15 +240,9 @@ class ReClipApp:
         if self.is_running:
             return
 
-        # Hide console window on Windows
-        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-
         try:
-            self.server_process = subprocess.Popen(
-                [PYTHON_EXE, APP_PY],
-                cwd=BASE_DIR,
-                creationflags=creationflags,
-            )
+            self.server = make_server("127.0.0.1", 8899, backend.app, threaded=True)
+            threading.Thread(target=self.server.serve_forever, daemon=True).start()
             self.is_running = True
 
             # Update UI
@@ -270,24 +261,16 @@ class ReClipApp:
                 # Small delay to ensure server bound to port
                 self.root.after(800, lambda: webbrowser.open("http://127.0.0.1:8899"))
 
-        except Exception as e:
+        except (Exception, SystemExit) as e:
+            if isinstance(e, SystemExit):
+                e = "No se pudo abrir el puerto 8899. Comprueba si está ocupado."
             messagebox.showerror("Error", f"No se pudo iniciar el servidor:\n{e}")
 
     def stop_server(self):
-        if self.server_process:
-            try:
-                # Terminate entire process tree cleanly on Windows
-                if os.name == "nt":
-                    subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(self.server_process.pid)],
-                        capture_output=True,
-                        creationflags=subprocess.CREATE_NO_WINDOW,
-                    )
-                else:
-                    self.server_process.terminate()
-            except Exception:
-                pass
-            self.server_process = None
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
+            self.server = None
 
         self.is_running = False
 
@@ -322,9 +305,9 @@ class ReClipApp:
         menu = pystray.Menu(
             item("Abrir Panel", self.show_from_tray, default=True),
             item("Abrir en Navegador", lambda: webbrowser.open("http://127.0.0.1:8899")),
-            item("Iniciar / Detener Servidor", self.toggle_server),
+            item("Iniciar / Detener Servidor", lambda: self.root.after(0, self.toggle_server)),
             pystray.Menu.SEPARATOR,
-            item("Salir y Apagar", self.quit_app),
+            item("Salir y Apagar", lambda: self.root.after(0, self.quit_app)),
         )
 
         self.tray_icon = pystray.Icon("ReClip", image, "ReClip Downloader", menu)
@@ -342,8 +325,7 @@ class ReClipApp:
         self.root.focus_force()
 
     def on_close_window(self):
-        # Ask or minimize to tray
-        self.hide_to_tray()
+        self.quit_app()
 
     def quit_app(self, icon=None, item=None):
         self.stop_server()
@@ -357,5 +339,14 @@ class ReClipApp:
 
 
 if __name__ == "__main__":
+    if os.name == "nt":
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateMutexW.restype = ctypes.c_void_p
+        mutex = kernel.CreateMutexW(None, False, r"Local\ReClip.Panel.8899")
+        if not mutex:
+            raise ctypes.WinError(ctypes.get_last_error())
+        if ctypes.get_last_error() == 183:
+            webbrowser.open("http://127.0.0.1:8899")
+            sys.exit(0)
     app = ReClipApp()
     app.run()
